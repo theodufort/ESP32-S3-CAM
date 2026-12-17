@@ -118,6 +118,10 @@
                         <option value="11">1280x720 (HD)</option>
                         <option value="12">1280x1024 (SXGA)</option>
                         <option value="13">1600x1200 (UXGA)</option>
+                        <option value="14" class="mp3">1920x1080 (FHD)</option>
+                        <option value="15" class="mp3">720x1280 (Portrait HD)</option>
+                        <option value="16" class="mp3">864x1536 (Portrait 3MP)</option>
+                        <option value="17" class="mp3">2048x1536 (QXGA)</option>
                     </select>
 
                     <div id="sliders">
@@ -498,6 +502,9 @@
                 wbModeNote.textContent = '';
                 aecAgcNote.classList.add('hidden');
             }
+            // 3 MP resolutions only exist on the OV3660 (and the 5 MP OV5640)
+            const has3mp = (d.PID === 0x3660 || d.PID === 0x5640);
+            document.querySelectorAll('#framesize option.mp3').forEach(o => { o.hidden = !has3mp; o.disabled = !has3mp; });
 
             // Only update controls the user hasn't changed
             if (!dirtyControls.has('quality')) {
@@ -573,7 +580,7 @@
             return ['RGB565','YUV422','YUV420','Grayscale','JPEG','RGB888','Raw','RGB444','RGB555'][f] || '?';
         }
         function frameSz(s) {
-            return ['96x96','160x120','176x144','240x176','240x240','320x240','400x296','480x320','640x480','800x600','1024x768','1280x720','1280x1024','1600x1200'][s] || '?';
+            return ['96x96','160x120','176x144','240x176','240x240','320x240','400x296','480x320','640x480','800x600','1024x768','1280x720','1280x1024','1600x1200','1920x1080','720x1280','864x1536','2048x1536'][s] || '?';
         }
 
         function updateSignalBars(quality) {
@@ -730,7 +737,9 @@
         function resetDefaults() {
             if (!confirm('Reset all camera settings to their defaults?')) return;
             dirtyControls.clear();  // Clear dirty flags so status updates work after the defaults are written
-            ['pixformat:0','framesize:5','brightness:0','contrast:0','saturation:0','quality:10','awb:1','agc:1','aec:1','hmirror:0','vflip:1','special_effect:0','wb_mode:0'].forEach(s => {
+            // GC2145: RGB565 + QVGA (no hardware JPEG). Others (OV3660): hardware JPEG + VGA
+            const fmt = isGC2145 ? ['pixformat:0', 'framesize:5'] : ['pixformat:4', 'framesize:8'];
+            [...fmt,'brightness:0','contrast:0','saturation:0','quality:10','awb:1','agc:1','aec:1','hmirror:0','vflip:1','special_effect:0','wb_mode:0'].forEach(s => {
                 const [k, v] = s.split(':');
                 wsSet(k, v);
             });

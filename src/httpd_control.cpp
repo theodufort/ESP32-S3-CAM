@@ -189,38 +189,8 @@ volatile bool camera_reinit_active = false;
 // ── Camera re-initialization ────────────────────────────────────────────────
 // Changing resolution or pixel format requires re-initializing the camera so DMA/frame buffers are reallocated
 
-static camera_config_t cam_cfg;  // Camera config kept for re-initialization
-static bool cam_cfg_inited = false;
-
-/**
- * @brief Initialize the camera config (called before the first change)
- */
-static void ensure_cam_cfg()
-{
-    if (cam_cfg_inited) return;
-    cam_cfg.ledc_channel = LEDC_CHANNEL_0;
-    cam_cfg.ledc_timer   = LEDC_TIMER_0;
-    cam_cfg.pin_d0 = Y2_GPIO_NUM;  cam_cfg.pin_d1 = Y3_GPIO_NUM;
-    cam_cfg.pin_d2 = Y4_GPIO_NUM;  cam_cfg.pin_d3 = Y5_GPIO_NUM;
-    cam_cfg.pin_d4 = Y6_GPIO_NUM;  cam_cfg.pin_d5 = Y7_GPIO_NUM;
-    cam_cfg.pin_d6 = Y8_GPIO_NUM;  cam_cfg.pin_d7 = Y9_GPIO_NUM;
-    cam_cfg.pin_xclk    = XCLK_GPIO_NUM;
-    cam_cfg.pin_pclk    = PCLK_GPIO_NUM;
-    cam_cfg.pin_vsync   = VSYNC_GPIO_NUM;
-    cam_cfg.pin_href    = HREF_GPIO_NUM;
-    cam_cfg.pin_sccb_sda = SIOD_GPIO_NUM;
-    cam_cfg.pin_sccb_scl = SIOC_GPIO_NUM;
-    cam_cfg.pin_pwdn    = PWDN_GPIO_NUM;
-    cam_cfg.pin_reset   = RESET_GPIO_NUM;
-    cam_cfg.xclk_freq_hz = 14000000;
-    cam_cfg.frame_size   = FRAMESIZE_QVGA;
-    cam_cfg.pixel_format = PIXFORMAT_RGB565;
-    cam_cfg.grab_mode    = CAMERA_GRAB_LATEST;
-    cam_cfg.fb_location  = CAMERA_FB_IN_PSRAM;
-    cam_cfg.jpeg_quality = 12;
-    cam_cfg.fb_count     = 2;
-    cam_cfg_inited = true;
-}
+// The config comes from camera_setup() (camera_setup.cpp): JPEG at 20 MHz for
+// an OV3660, RGB565 at 14 MHz for a GC2145.
 
 /**
  * @brief Re-initialize the camera (to change resolution or pixel format)
@@ -233,7 +203,9 @@ static void ensure_cam_cfg()
  */
 static int reinit_camera(int new_fs, int new_pf)
 {
-    ensure_cam_cfg();
+    // Remember the working format, for recovery if the new one fails
+    const framesize_t prev_fs = cam_cfg.frame_size;
+    const pixformat_t prev_pf = cam_cfg.pixel_format;
 
     // Save the current sensor parameters
     sensor_t *old_s = esp_camera_sensor_get();
@@ -282,8 +254,9 @@ static int reinit_camera(int new_fs, int new_pf)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Camera re-init failed: 0x%x, trying to recover", err);
         // Retry with the previous config
-        if (new_fs >= 0) cam_cfg.frame_size   = old_s ? (framesize_t)old_s->status.framesize : FRAMESIZE_QVGA;
-        if (new_pf >= 0) cam_cfg.pixel_format = old_s ? (pixformat_t)old_s->pixformat : PIXFORMAT_RGB565;
+        // (old_s is freed by esp_camera_deinit(), so use the values saved above)
+        cam_cfg.frame_size   = prev_fs;
+        cam_cfg.pixel_format = prev_pf;
         err = esp_camera_init(&cam_cfg);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Recovery also failed: 0x%x", err);

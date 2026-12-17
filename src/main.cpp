@@ -4,7 +4,7 @@
  *
  * Responsibilities:
  * 1. Initialize the NeoPixel RGB LED for status indication
- * 2. Initialize the GC2145 camera (RGB565, QVGA)
+ * 2. Initialize the camera (OV3660 in JPEG mode, or GC2145 in RGB565)
  * 3. Provision Wi-Fi through WiFiManager
  * 4. Start the camera web server
  * 5. Register the mDNS service (reachable as esp32cam.local)
@@ -22,7 +22,6 @@
 #include <stdlib.h>
 #include <ESPmDNS.h>
 
-#include "camera_pins.h"
 #include "esp_camera.h"
 #include "camera_httpd.h"  // gc2145_patch_sensor()
 
@@ -77,52 +76,15 @@ static void startWifiConfig() {
 // ── Camera initialization ────────────────────────────────────────────────────
 
 /**
- * @brief Initialize the GC2145 camera
+ * @brief Initialize the camera (OV3660 or GC2145)
  *
- * Camera settings:
- * - Pixel format: RGB565 (the GC2145 has no hardware JPEG)
- * - Resolution: QVGA (320x240)
- * - Clock: 14 MHz (stable operating frequency for the GC2145)
- * - Frame buffers: 2 (in PSRAM)
- * - Grab mode: CAMERA_GRAB_LATEST (always take the newest frame)
+ * camera_setup() (camera_setup.cpp) picks the mode from the sensor:
+ * - OV3660: hardware JPEG, VGA (640x480), 20 MHz clock
+ * - GC2145: RGB565 + software JPEG, QVGA (320x240), 14 MHz clock
+ * Both use 2 frame buffers in PSRAM and always grab the newest frame.
  */
 static void initCamera() {
-  camera_config_t config;
-  // LEDC channel configuration (generates the camera clock)
-  config.ledc_channel = LEDC_CHANNEL_0;
-  config.ledc_timer = LEDC_TIMER_0;
-
-  // Camera data pins (8-bit parallel bus)
-  config.pin_d0 = Y2_GPIO_NUM;
-  config.pin_d1 = Y3_GPIO_NUM;
-  config.pin_d2 = Y4_GPIO_NUM;
-  config.pin_d3 = Y5_GPIO_NUM;
-  config.pin_d4 = Y6_GPIO_NUM;
-  config.pin_d5 = Y7_GPIO_NUM;
-  config.pin_d6 = Y8_GPIO_NUM;
-  config.pin_d7 = Y9_GPIO_NUM;
-
-  // Camera control pins
-  config.pin_xclk = XCLK_GPIO_NUM;    // External clock
-  config.pin_pclk = PCLK_GPIO_NUM;    // Pixel clock
-  config.pin_vsync = VSYNC_GPIO_NUM;  // Vertical sync
-  config.pin_href = HREF_GPIO_NUM;    // Horizontal reference
-  config.pin_sccb_sda = SIOD_GPIO_NUM;  // SCCB data line
-  config.pin_sccb_scl = SIOC_GPIO_NUM;  // SCCB clock line
-  config.pin_pwdn = PWDN_GPIO_NUM;    // Power control
-  config.pin_reset = RESET_GPIO_NUM;  // Reset control
-
-  // Camera feature settings
-  config.xclk_freq_hz = 14000000;      // External clock: 14 MHz (stable for the GC2145)
-  config.frame_size = FRAMESIZE_QVGA;  // Resolution: QVGA (320x240)
-  config.pixel_format = PIXFORMAT_RGB565;  // Pixel format: RGB565 (no hardware JPEG on the GC2145)
-  config.grab_mode = CAMERA_GRAB_LATEST;   // Grab mode: newest frame
-  config.fb_location = CAMERA_FB_IN_PSRAM; // Frame buffer location: PSRAM
-  config.jpeg_quality = 12;                // JPEG quality (only used for the JPEG format)
-  config.fb_count = 2;                     // Number of frame buffers: 2
-
-  // Initialize the camera
-  esp_err_t err = esp_camera_init(&config);
+  esp_err_t err = camera_setup();
   if (err != ESP_OK) {
     Serial.printf("Camera init failed, error code: 0x%x\n", err);
     showPixelColor(0xFF0000);  // Red: init error
@@ -131,14 +93,19 @@ static void initCamera() {
   }
 
   // Apply the GC2145 register-level patch (replaces the driver's set_dummy functions)
-  // Must run after esp_camera_init() and before any other sensor operation
+  // Does nothing on other sensors. Must run before any other sensor operation
   gc2145_patch_sensor();
 
   // Get the sensor and apply hardware defaults
   sensor_t* s = esp_camera_sensor_get();
   if (s) {
     s->set_vflip(s, 1);       // Vertical flip (depends on how the camera is mounted)
-    // Brightness and saturation default to 0; ws_load_saved_settings() loads the user's values from NVS
+    if (s->id.PID == OV3660_PID) {
+      // The OV3660 starts out dark and oversaturated (same tweak as Espressif's CameraWebServer)
+      s->set_brightness(s, 1);
+      s->set_saturation(s, -2);
+    }
+    // ws_load_saved_settings() then applies any values the user saved in NVS
   } else {
     Serial.println("Failed to get the camera sensor");
   }

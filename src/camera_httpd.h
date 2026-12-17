@@ -27,6 +27,12 @@ extern httpd_handle_t camera_httpd;   // Camera control server handle
 // Camera re-entry guard (keeps stream/capture off the camera while it is re-initialized)
 extern volatile bool camera_reinit_active;
 
+// ── Camera setup (camera_setup.cpp) ──────────────────────────────────────────
+// Active camera configuration, reused when the camera is re-initialized
+extern camera_config_t cam_cfg;
+// Init the camera: hardware JPEG first (OV3660), RGB565 fallback (GC2145)
+esp_err_t camera_setup();
+
 // ── Embedded HTML file ───────────────────────────────────────────────────────
 // Embedded into the firmware through PlatformIO's board_build.embed_files
 
