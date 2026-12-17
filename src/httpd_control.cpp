@@ -320,6 +320,60 @@ static int cmd_set_pixformat(sensor_t *s, int val) {
 // Image quality (0-63, lower is better)
 static int cmd_set_quality(sensor_t *s, int val)     { return s->set_quality(s, val); }
 
+// ── Profiles ────────────────────────────────────────────────────────────────
+// One-step presets trading frame rate against detail. Measured on the OV3660
+// over a good Wi-Fi link, indoors: 320x240 ~25 fps, 640x480 ~16 fps,
+// 1280x720 ~10 fps (less in dim light, where exposure gets longer).
+// Resolution drives the frame rate; the JPEG quality setting barely matters
+// below 800x600. Sensors with hardware JPEG always use JPEG (RGB565 is
+// encoded in software and is 3-5x slower at the same size).
+typedef struct {
+    framesize_t fs_jpeg;  // Sensors with hardware JPEG (OV3660, ...)
+    int         quality;  // JPEG quality, lower is better
+    framesize_t fs_raw;   // GC2145 (RGB565, software JPEG)
+} cam_profile_t;
+
+static const cam_profile_t profiles[] = {
+    { FRAMESIZE_QVGA, 12, FRAMESIZE_HQVGA },  // 0: Speed
+    { FRAMESIZE_VGA,  12, FRAMESIZE_QVGA  },  // 1: Balanced (boot default)
+    { FRAMESIZE_HD,   10, FRAMESIZE_VGA   },  // 2: Quality
+};
+#define PROFILE_COUNT (int)(sizeof(profiles) / sizeof(profiles[0]))
+
+// The profile the current settings match, or -1 (Custom)
+static int current_profile(sensor_t *s)
+{
+    const bool jpeg = s->id.PID != GC2145_PID_VAL;
+    for (int i = 0; i < PROFILE_COUNT; i++) {
+        const cam_profile_t *p = &profiles[i];
+        if (jpeg) {
+            if (s->pixformat == PIXFORMAT_JPEG && s->status.framesize == p->fs_jpeg &&
+                s->status.quality == p->quality) return i;
+        } else if (s->status.framesize == p->fs_raw) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Apply a profile: one camera re-init for size and format, then quality
+static int cmd_set_profile(sensor_t *s, int val)
+{
+    if (val < 0 || val >= PROFILE_COUNT) return -1;
+    const cam_profile_t *p = &profiles[val];
+    const bool jpeg = s->id.PID != GC2145_PID_VAL;
+    const int fs = jpeg ? p->fs_jpeg : p->fs_raw;
+    const int pf = jpeg ? PIXFORMAT_JPEG : cam_cfg.pixel_format;
+    if (fs != cam_cfg.frame_size || pf != cam_cfg.pixel_format) {
+        if (reinit_camera(fs, pf) != 0) return -1;
+    }
+    sensor_t *ns = esp_camera_sensor_get();  // s is stale after a re-init
+    if (!ns) return -1;
+    if (jpeg) ns->set_quality(ns, p->quality);
+    ESP_LOGI(TAG, "Profile %d applied (fs=%d, pf=%d, quality=%d)", val, fs, pf, p->quality);
+    return 0;
+}
+
 // Contrast (-2 to 2)
 static int cmd_set_contrast(sensor_t *s, int val)    { return s->set_contrast(s, val); }
 
@@ -397,6 +451,7 @@ static const cmd_entry_t cmd_table[] = {
     { "framesize",      cmd_set_framesize      },  // Frame size
     { "pixformat",      cmd_set_pixformat      },  // Pixel format
     { "quality",        cmd_set_quality        },  // Image quality
+    { "profile",        cmd_set_profile        },  // Speed / Balanced / Quality preset
     { "contrast",       cmd_set_contrast       },  // Contrast
     { "brightness",     cmd_set_brightness     },  // Brightness
     { "saturation",     cmd_set_saturation     },  // Saturation
@@ -564,6 +619,7 @@ static int build_status_json_locked(char *buf, size_t max_len)
     if (p < end) p += snprintf(p, end - p, "\"pixformat\":%u,",        s->pixformat);     // Pixel format
     if (p < end) p += snprintf(p, end - p, "\"framesize\":%u,",        s->status.framesize);  // Frame size
     if (p < end) p += snprintf(p, end - p, "\"quality\":%u,",          s->status.quality);    // Image quality
+    if (p < end) p += snprintf(p, end - p, "\"profile\":%d,",          current_profile(s));   // Matching profile, -1 = Custom
     if (p < end) p += snprintf(p, end - p, "\"brightness\":%d,",       s->status.brightness); // Brightness
     if (p < end) p += snprintf(p, end - p, "\"contrast\":%d,",         s->status.contrast);   // Contrast
     if (p < end) p += snprintf(p, end - p, "\"saturation\":%d,",       s->status.saturation); // Saturation
@@ -588,6 +644,14 @@ static int build_status_json_locked(char *buf, size_t max_len)
     if (p < end) p += snprintf(p, end - p, "\"dcw\":%u,",              s->status.dcw);        // Downsize (DCW)
     if (p < end) p += snprintf(p, end - p, "\"colorbar\":%u",          s->status.colorbar);   // Color bar test
 
+    // snprintf returns the length it wanted, so p can run past end. Writing the
+    // closing brace there overflowed the caller's buffer (the status push used
+    // 512 bytes for ~930 bytes of JSON); report "no status" instead.
+    if (p >= end) {
+        ESP_LOGW(TAG, "Status JSON needs more than %u bytes", (unsigned)max_len);
+        buf[0] = '\0';
+        return 0;
+    }
     *p++ = '}';
     *p = '\0';
     return (int)(p - buf);

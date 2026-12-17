@@ -254,10 +254,20 @@ static void ws_handle_message(httpd_req_t *req, const char *msg)
             int res = apply_sensor_setting(var_name, val);
             ESP_LOGI(TAG, "Result: %s = %d -> res=%d", var_name, val, res);
 
+            // A re-init (framesize, pixformat, profile) frees the old sensor struct
+            s = esp_camera_sensor_get();
+
             // Save to NVS only on success (so failed settings aren't persisted)
             if (res >= 0) {
                 preferences.begin("camera", false);
-                preferences.putInt(var_name, val);
+                if (strcmp(var_name, "profile") == 0 && s) {
+                    // Save what the profile set, so the next boot comes back to it
+                    preferences.putInt("framesize", s->status.framesize);
+                    preferences.putInt("pixformat", s->pixformat);
+                    preferences.putInt("quality", s->status.quality);
+                } else {
+                    preferences.putInt(var_name, val);
+                }
                 preferences.end();
                 ESP_LOGI(TAG, "Setting saved to NVS: %s = %d", var_name, val);
             } else {
@@ -430,10 +440,11 @@ void ws_broadcast_status(httpd_handle_t hd)
     if (count == 0) return;
 
     // Allocate on the heap to avoid stack overflow
-    char *status_buf = (char *)malloc(512);
+    // Same size as the get_status reply: the status JSON is ~950 bytes
+    char *status_buf = (char *)malloc(1536);
     if (!status_buf) return;
 
-    int slen = build_status_json(status_buf, 512);
+    int slen = build_status_json(status_buf, 1536);
     if (slen == 0) {
         free(status_buf);
         return;
@@ -448,17 +459,17 @@ void ws_broadcast_status(httpd_handle_t hd)
     int wlen = build_wifi_json(wifi_buf, 256);
 
     // Combine status and Wi-Fi info
-    char *msg = (char *)malloc(1024);
+    char *msg = (char *)malloc(2048);
     if (!msg) {
         free(status_buf);
         free(wifi_buf);
         return;
     }
-    int mlen = snprintf(msg, 1024,
+    int mlen = snprintf(msg, 2048,
                         "{\"type\":\"update\",\"status\":{%.*s},\"wifi\":{%.*s}}",
                         slen - 2, status_buf + 1, wlen, wifi_buf);
 
-    if (mlen > 0 && mlen < 1024) {
+    if (mlen > 0 && mlen < 2048) {
         ws_broadcast_text(hd, msg);
     }
 

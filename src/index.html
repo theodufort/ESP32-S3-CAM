@@ -89,10 +89,19 @@
                 <div class="bg-gray-50 rounded-xl p-3 md:p-4 border border-gray-200">
                     <h3 class="text-sm font-bold text-gray-700 pb-2 mb-3 border-b-2 border-indigo-500">Image Settings</h3>
 
+                    <label class="block text-xs text-gray-500 font-medium mb-1">Profile</label>
+                    <select id="profile" onchange="if (this.value !== '-1') wsSet('profile', this.value)"
+                        class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:border-indigo-500 mb-3">
+                        <option value="0">Speed: 320x240, ~25 fps</option>
+                        <option value="1">Balanced: 640x480, ~16 fps</option>
+                        <option value="2">Quality: 1280x720, ~10 fps</option>
+                        <option value="-1" disabled>Custom</option>
+                    </select>
+
                     <label class="block text-xs text-gray-500 font-medium mb-1">Pixel Format</label>
                     <select id="pixformat" onchange="wsSet('pixformat', this.value)"
                         class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:border-indigo-500 mb-3">
-                        <option value="0" selected>RGB565</option>
+                        <option value="0" id="rgb565Option" selected>RGB565</option>
                         <option value="1">YUV422</option>
                         <option value="2">YUV420</option>
                         <option value="3">Grayscale</option>
@@ -467,7 +476,7 @@
                     // Request a status update now to sync the UI immediately
                     wsSend({cmd: 'get_status'});
                     // Resolution/pixel format changes re-initialize the camera, so the stream must restart
-                    if (msg.ok && (msg.var === 'framesize' || msg.var === 'pixformat') && streaming) {
+                    if (msg.ok && ['framesize', 'pixformat', 'profile'].includes(msg.var) && streaming) {
                         showToast('Camera re-initializing, restarting stream...');
                         stopStream();
                         setTimeout(() => startStream(), 2000);
@@ -505,6 +514,8 @@
             // 3 MP resolutions only exist on the OV3660 (and the 5 MP OV5640)
             const has3mp = (d.PID === 0x3660 || d.PID === 0x5640);
             document.querySelectorAll('#framesize option.mp3').forEach(o => { o.hidden = !has3mp; o.disabled = !has3mp; });
+            // With hardware JPEG, RGB565 is compressed in software: 3-5x fewer frames
+            document.getElementById('rgb565Option').textContent = isGC2145 ? 'RGB565' : 'RGB565 (slow: software JPEG)';
 
             // Only update controls the user hasn't changed
             if (!dirtyControls.has('quality')) {
@@ -526,6 +537,7 @@
 
             if (!dirtyControls.has('pixformat')) document.getElementById('pixformat').value = d.pixformat;
             if (!dirtyControls.has('framesize')) document.getElementById('framesize').value = d.framesize;
+            if (!dirtyControls.has('profile') && d.profile !== undefined) document.getElementById('profile').value = d.profile;
             if (!dirtyControls.has('wb_mode')) document.getElementById('wb_mode').value = d.wb_mode;
             if (!dirtyControls.has('special_effect')) document.getElementById('special_effect').value = d.special_effect;
 
@@ -739,9 +751,8 @@
         function resetDefaults() {
             if (!confirm('Reset all camera settings to their defaults?')) return;
             dirtyControls.clear();  // Clear dirty flags so status updates work after the defaults are written
-            // GC2145: RGB565 + QVGA (no hardware JPEG). Others (OV3660): hardware JPEG + VGA
-            const fmt = isGC2145 ? ['pixformat:0', 'framesize:5'] : ['pixformat:4', 'framesize:8'];
-            [...fmt,'brightness:0','contrast:0','saturation:0','quality:10','awb:1','agc:1','aec:1','hmirror:0','vflip:1','special_effect:0','wb_mode:0'].forEach(s => {
+            // The Balanced profile sets resolution, format and quality in one camera re-init
+            ['profile:1','brightness:0','contrast:0','saturation:0','awb:1','agc:1','aec:1','hmirror:0','vflip:1','special_effect:0','wb_mode:0'].forEach(s => {
                 const [k, v] = s.split(':');
                 wsSet(k, v);
             });

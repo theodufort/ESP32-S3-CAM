@@ -75,6 +75,20 @@ The large square WS2812 LED shows the firmware's state (the small red LED is jus
 
 The WS2812 keeps its last color while the chip is in download mode or held in reset, so a color seen right after flashing may be stale.
 
+### Profiles
+
+The **Profile** menu at the top of Image Settings sets resolution, pixel format and JPEG quality in one step (one camera restart), and is remembered across reboots:
+
+| Profile | OV3660 (JPEG) | GC2145 (RGB565) | Frame rate (OV3660, indoors) |
+|---------|---------------|-----------------|------------------------------|
+| Speed | 320x240, quality 12 | 240x176 | ~25 fps |
+| Balanced (default) | 640x480, quality 12 | 320x240 | ~16 fps |
+| Quality | 1280x720, quality 10 | 640x480 | ~10 fps |
+
+Changing resolution, format or quality by hand shows **Custom**. Resolution is what sets the frame rate; the quality slider makes little difference below 800x600. Dim light lowers every figure, because the sensor lengthens its exposure.
+
+On the OV3660, keep the pixel format on **JPEG**: the sensor compresses each frame itself. RGB565 frames are compressed by the ESP32 in software, which is 3 to 5 times slower at the same resolution (320x240: ~9 fps against ~24 fps).
+
 ### Panel controls
 
 | Control | Action |
@@ -141,12 +155,15 @@ Server → client:
 At 115200 baud on the TTL port, besides the boot and WiFiManager messages:
 
 ```
+Wi-Fi scan: AP 38:AD:2B:2C:99:E8 at -52 dBm on channel 6
 Wi-Fi scan: 'mynet' at -52 dBm on channel 6 (7 networks visible)
-Wi-Fi connected: IP 10.0.0.20, RSSI -52 dBm, channel 6
+Wi-Fi connected: IP 10.0.0.20, AP 38:AD:2B:2C:99:E8, RSSI -52 dBm, channel 6
 Camera ready! Open 'http://10.0.0.20' or 'http://esp32cam.local' to connect
 Wi-Fi RSSI -53 dBm                                    (once a minute)
 Wi-Fi disconnected: reason 200 (BEACON_TIMEOUT), last RSSI -88 dBm
 ```
+
+The board joins the strongest access point with the saved network name (`Wi-Fi scan: AP ...` lines list them, and `Wi-Fi connected` names the one it picked). With a mesh or an extender, letting the radio choose could land it on a distant node, at around a third of the frame rate. Transmit power is set to 15 dBm, as at full power this board often fails to join when it sits close to the router.
 
 Useful disconnect reasons: `NO_AP_FOUND` (out of range or router off), `BEACON_TIMEOUT` (signal lost), `AUTH_FAIL` / `4WAY_HANDSHAKE_TIMEOUT` (wrong password or a marginal link). A very strong signal (around -20 dBm, board right next to the router) can also cause failed handshakes; moving the board a meter or two away helps.
 

@@ -49,6 +49,12 @@ esp_err_t camera_setup()
 {
     if (!camera_lock) camera_lock = xSemaphoreCreateMutex();  // Once; reused by reinit_camera()
 
+    // The driver's capture task (cam_task) has a small stack, and printing a log
+    // line from it ("FB-SIZE: 103680 != 115200", "EV-VSYNC-OVF", seen with RGB565
+    // on the OV3660) overflows it and panics the board. Those messages only
+    // report dropped frames, so silence that tag.
+    esp_log_level_set("cam_hal", ESP_LOG_NONE);
+
     // 1. Hardware JPEG (OV3660 and other JPEG-capable sensors): 20 MHz, VGA
     set_common_config(&cam_cfg);
     cam_cfg.xclk_freq_hz = 20000000;

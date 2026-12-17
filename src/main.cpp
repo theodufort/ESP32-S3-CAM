@@ -61,24 +61,36 @@ static void showPixelColor(uint32_t c) {
  * 3. LED turns green once connected
  * 4. Reboots the device if nothing is configured before the timeout
  */
+// Strongest access point with the saved network name, found by scanSavedNetwork()
+static uint8_t best_bssid[6];
+static int best_channel = 0;  // 0 = not found
+
 /**
- * @brief Log the saved network's signal before connecting
+ * @brief Scan for the saved network, log every access point with its name, and
+ *        remember the strongest one
  *
  * A weak or missing signal is the usual reason the board fails to join or
  * drops off, so print what the radio actually sees (RSSI, channel).
  */
-static void logSavedNetworkSignal() {
+static void scanSavedNetwork() {
   WiFi.mode(WIFI_STA);
+  best_channel = 0;
   String ssid = wm.getWiFiSSID();
   if (ssid.length() == 0) return;  // Nothing saved yet: the portal will open
   int n = WiFi.scanNetworks();
   int best = -1;
   for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i) == ssid && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best))) best = i;
+    if (WiFi.SSID(i) != ssid) continue;
+    // A mesh or extender shows up as several access points with the same name
+    Serial.printf("Wi-Fi scan: AP %s at %d dBm on channel %d\n",
+                  WiFi.BSSIDstr(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
+    if (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)) best = i;
   }
   if (best >= 0) {
     Serial.printf("Wi-Fi scan: '%s' at %d dBm on channel %d (%d networks visible)\n",
                   ssid.c_str(), WiFi.RSSI(best), WiFi.channel(best), n);
+    memcpy(best_bssid, WiFi.BSSID(best), 6);
+    best_channel = WiFi.channel(best);
   } else {
     Serial.printf("Wi-Fi scan: saved network '%s' NOT visible (%d other networks)\n", ssid.c_str(), n);
   }
@@ -100,8 +112,8 @@ static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
       break;
     }
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
-      Serial.printf("Wi-Fi connected: IP %s, RSSI %d dBm, channel %d\n",
-                    WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
+      Serial.printf("Wi-Fi connected: IP %s, AP %s, RSSI %d dBm, channel %d\n",
+                    WiFi.localIP().toString().c_str(), WiFi.BSSIDstr().c_str(), WiFi.RSSI(), WiFi.channel());
       break;
     default:
       break;
@@ -110,11 +122,37 @@ static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 
 static void startWifiConfig() {
   showPixelColor(0xFF0000);  // Red: entering Wi-Fi provisioning mode
-  logSavedNetworkSignal();
+  scanSavedNetwork();
+  // Lower TX power: at full power (~20 dBm) this board often fails to join when it
+  // sits close to the router (no reply, AUTH_FAIL), then falls back to the setup
+  // portal. 15 dBm joins reliably and is plenty indoors.
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+  // Scan every channel and join the strongest access point with the saved name.
+  // The default fast scan joins the first one it finds, which with a mesh or an
+  // extender can be a distant node (-60 dBm instead of -20), cutting throughput.
   WiFi.onEvent(onWifiEvent);
+  // Join the strongest access point with the saved name, by its address. Without
+  // this the driver picks one itself, and with a mesh or an extender that can be
+  // a distant node (-65 dBm instead of -20), which cuts the stream rate by 3x.
+  bool connected = false;
+  if (best_channel) {
+    for (int attempt = 1; attempt <= 3 && !connected; attempt++) {
+      WiFi.begin(wm.getWiFiSSID().c_str(), wm.getWiFiPass().c_str(), best_channel, best_bssid);
+      connected = WiFi.waitForConnectResult(10000) == WL_CONNECTED;
+      if (!connected) {
+        Serial.printf("Wi-Fi: attempt %d to join the strongest AP failed\n", attempt);
+        WiFi.disconnect();
+        delay(500);
+      }
+    }
+  }
+  // Several short attempts instead of one 60 s wait before opening the portal
+  wm.setConnectTimeout(15);
+  wm.setConnectRetries(4);
   wm.setConfigPortalTimeout(180);  // Portal timeout: 180 seconds
   wm.setConfigPortalTimeoutCallback([]() { ESP.restart(); });  // Reboot on timeout
-  auto res = wm.autoConnect("ESP32-CAM");  // Try the saved network first; custom AP name
+  // Otherwise let WiFiManager try (any AP with the saved name), then open the portal
+  bool res = connected || wm.autoConnect("ESP32-CAM");  // Custom AP name for the portal
   if (!res) {
     ESP.restart();  // Reboot if the connection failed
   }
