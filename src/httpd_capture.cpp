@@ -28,29 +28,40 @@ static const char *TAG = "httpd_capture";
  * - Access-Control-Allow-Origin: CORS
  * - X-Timestamp: capture timestamp
  *
+ * httpd_resp_set_hdr() keeps a pointer to each value instead of copying it,
+ * and the headers are only written when the response is sent. The values must
+ * therefore live in the caller's frame (capture_hdr_buf_t) until then; stack
+ * buffers local to this helper would be gone, sending garbage headers.
+ *
  * @param req HTTP request handle
+ * @param hb Header value storage owned by the calling handler
  * @param content_type Content type (e.g. "image/jpeg")
  * @param filename File name
  * @param fb Camera frame buffer (source of the timestamp)
  */
-static void set_capture_headers(httpd_req_t *req, const char *content_type,
-                                const char *filename, camera_fb_t *fb)
+typedef struct {
+    char disposition[64];
+    char ts[32];
+} capture_hdr_buf_t;
+
+static void set_capture_headers(httpd_req_t *req, capture_hdr_buf_t *hb,
+                                const char *content_type, const char *filename,
+                                camera_fb_t *fb)
 {
     httpd_resp_set_type(req, content_type);
 
     // Content disposition (display inline)
-    char disposition[64];
-    snprintf(disposition, sizeof(disposition), "inline; filename=%s", filename);
-    httpd_resp_set_hdr(req, "Content-Disposition", disposition);
+    snprintf(hb->disposition, sizeof(hb->disposition), "inline; filename=%s", filename);
+    httpd_resp_set_hdr(req, "Content-Disposition", hb->disposition);
 
     // CORS header
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
     // Timestamp header
     if (fb) {
-        char ts[32];
-        snprintf(ts, sizeof(ts), "%ld.%06ld", fb->timestamp.tv_sec, fb->timestamp.tv_usec);
-        httpd_resp_set_hdr(req, "X-Timestamp", ts);
+        snprintf(hb->ts, sizeof(hb->ts), "%ld.%06ld",
+                 (long)fb->timestamp.tv_sec, (long)fb->timestamp.tv_usec);
+        httpd_resp_set_hdr(req, "X-Timestamp", hb->ts);
     }
 }
 
@@ -79,8 +90,9 @@ esp_err_t capture_handler(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
 
-    // Response headers
-    set_capture_headers(req, "image/jpeg", "capture.jpg", fb);
+    // Response headers (values must outlive the send, see set_capture_headers)
+    capture_hdr_buf_t hb;
+    set_capture_headers(req, &hb, "image/jpeg", "capture.jpg", fb);
 
     esp_err_t res;
     if (fb->format == PIXFORMAT_JPEG) {
@@ -121,8 +133,9 @@ esp_err_t bmp_handler(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
 
-    // Response headers
-    set_capture_headers(req, "image/x-windows-bmp", "capture.bmp", fb);
+    // Response headers (values must outlive the send, see set_capture_headers)
+    capture_hdr_buf_t hb;
+    set_capture_headers(req, &hb, "image/x-windows-bmp", "capture.bmp", fb);
 
     // Convert to BMP
     uint8_t *buf = NULL;

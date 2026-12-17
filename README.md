@@ -8,7 +8,7 @@ Ported from [zhuhai-esp/ESP32-S3-Goouuu-Cam / Goouuu-CAM-WebServer](https://gith
 
 - **MJPEG live stream** in the browser, with FPS readout
 - **Web control panel** (Tailwind CSS via CDN, responsive for phone/desktop)
-- **Snapshot** as JPEG, or download as BMP
+- **Snapshot** as JPEG from the panel, or as BMP from `/bmp` on port 81
 - **Camera tuning**: resolution, quality, brightness, contrast, saturation, white balance, special effects
 - **Sensor controls**: mirror, flip, auto exposure / gain / white balance
 - **Wi-Fi info**: SSID, IP, signal strength
@@ -65,7 +65,6 @@ pio device monitor          # serial log, 115200 baud
 | Start / `S` | Start MJPEG stream |
 | Stop / `X` | Stop stream |
 | Capture / `C` | Take a snapshot and preview it |
-| BMP | Download a BMP snapshot |
 | Reset Defaults | Restore default camera settings |
 | Reboot | Restart the device |
 | `Esc` | Close the preview |
@@ -94,6 +93,7 @@ pio device monitor          # serial log, 115200 baud
 |----------|-------------|
 | `/stream` | MJPEG stream |
 | `/capture` | Single JPEG |
+| `/bmp` | Single BMP |
 
 Streaming runs on its own server so a long-lived stream never blocks the control panel.
 

@@ -114,7 +114,7 @@ int parse_get_var(char *buf, const char *key, int def)
 /**
  * @brief Start the streaming server
  *
- * Starts a separate HTTP server on port 81 and registers /stream and /capture.
+ * Starts a separate HTTP server on port 81 and registers /stream, /capture and /bmp.
  * Used by startCameraServer (first start) and reinit_camera (restart after re-init).
  *
  * @return true on success, false on failure
@@ -138,6 +138,7 @@ bool start_stream_server()
     static const httpd_uri_t stream_uris[] = {
         { .uri = "/stream",  .method = HTTP_GET, .handler = stream_handler,  .user_ctx = NULL },
         { .uri = "/capture", .method = HTTP_GET, .handler = capture_handler, .user_ctx = NULL },
+        { .uri = "/bmp",     .method = HTTP_GET, .handler = bmp_handler,     .user_ctx = NULL },
     };
     for (size_t i = 0; i < sizeof(stream_uris) / sizeof(stream_uris[0]); i++) {
         httpd_register_uri_handler(stream_httpd, &stream_uris[i]);
