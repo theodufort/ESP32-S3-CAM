@@ -60,6 +60,19 @@ int ra_filter_run(ra_filter_t *filter, int value)
     return filter->sum / filter->count;
 }
 
+/**
+ * @brief Clear the filter's samples (start a fresh average)
+ * @param filter Filter pointer
+ */
+void ra_filter_reset(ra_filter_t *filter)
+{
+    if (!filter->values) return;
+    memset(filter->values, 0, filter->size * sizeof(int));
+    filter->index = 0;
+    filter->count = 0;
+    filter->sum = 0;
+}
+
 // ── GET request parsing ──────────────────────────────────────────────────────
 
 /**

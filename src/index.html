@@ -596,8 +596,6 @@
 
         // ── Stream (unchanged - uses HTTP on port 81) ─────────────────────
         let fpsTimer = null;
-        let frameCount = 0;
-        let lastFpsUpdate = performance.now();
 
         function getMediaBaseUrl() {
             return location.protocol + '//' + location.hostname + ':81';
@@ -612,23 +610,27 @@
             img.classList.remove('hidden');
             document.getElementById('loading').classList.add('hidden');
             streaming = true;
-            frameCount = 0;
-            lastFpsUpdate = performance.now();
 
-            // Count frames with the load event (fires for every frame of an MJPEG stream)
-            img.onload = () => {
-                frameCount++;
-            };
+            // Browsers fire <img> load only for the first MJPEG frame, so the
+            // frame rate comes from the board, which times every frame it sends.
+            // Clear any previous timer first: startStream() also runs when a
+            // resolution change restarts the stream.
+            if (fpsTimer) clearInterval(fpsTimer);
+            fpsTimer = setInterval(updateFps, 1000);
+        }
 
-            // Update the FPS display every second
-            fpsTimer = setInterval(() => {
-                const now = performance.now();
-                const elapsed = (now - lastFpsUpdate) / 1000;
-                const fps = Math.round(frameCount / elapsed);
-                document.getElementById('fpsDisplay').textContent = 'FPS: ' + fps;
-                frameCount = 0;
-                lastFpsUpdate = now;
-            }, 1000);
+        async function updateFps() {
+            const el = document.getElementById('fpsDisplay');
+            try {
+                const r = await fetch('/fps', { cache: 'no-store' });
+                const d = await r.json();
+                if (!streaming) return;  // Stopped while the request was in flight
+                el.textContent = d.streaming
+                    ? 'FPS: ' + d.fps.toFixed(1) + ' · ' + Math.round(d.frame_bytes / 1024) + ' KB'
+                    : 'FPS: 0';
+            } catch (e) {
+                if (streaming) el.textContent = 'FPS: ?';
+            }
         }
 
         function stopStream() {

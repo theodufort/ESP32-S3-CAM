@@ -12,7 +12,7 @@
  * LED status:
  * - Red: Wi-Fi provisioning / error
  * - Green: Wi-Fi connected
- * - Off: running normally
+ * - Amber: Wi-Fi link lost, reconnecting
  */
 
 #include <Adafruit_NeoPixel.h>
@@ -61,14 +61,67 @@ static void showPixelColor(uint32_t c) {
  * 3. LED turns green once connected
  * 4. Reboots the device if nothing is configured before the timeout
  */
+/**
+ * @brief Log the saved network's signal before connecting
+ *
+ * A weak or missing signal is the usual reason the board fails to join or
+ * drops off, so print what the radio actually sees (RSSI, channel).
+ */
+static void logSavedNetworkSignal() {
+  WiFi.mode(WIFI_STA);
+  String ssid = wm.getWiFiSSID();
+  if (ssid.length() == 0) return;  // Nothing saved yet: the portal will open
+  int n = WiFi.scanNetworks();
+  int best = -1;
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i) == ssid && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best))) best = i;
+  }
+  if (best >= 0) {
+    Serial.printf("Wi-Fi scan: '%s' at %d dBm on channel %d (%d networks visible)\n",
+                  ssid.c_str(), WiFi.RSSI(best), WiFi.channel(best), n);
+  } else {
+    Serial.printf("Wi-Fi scan: saved network '%s' NOT visible (%d other networks)\n", ssid.c_str(), n);
+  }
+  WiFi.scanDelete();
+}
+
+/**
+ * @brief Log Wi-Fi drops and reconnects with the reason code
+ *
+ * Common reasons: NO_AP_FOUND (out of range / AP off), BEACON_TIMEOUT (signal
+ * lost), 4WAY_HANDSHAKE_TIMEOUT or AUTH_FAIL (weak signal or wrong password).
+ */
+static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
+      wifi_err_reason_t reason = (wifi_err_reason_t)info.wifi_sta_disconnected.reason;
+      Serial.printf("Wi-Fi disconnected: reason %d (%s), last RSSI %d dBm\n",
+                    reason, WiFi.disconnectReasonName(reason), info.wifi_sta_disconnected.rssi);
+      break;
+    }
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      Serial.printf("Wi-Fi connected: IP %s, RSSI %d dBm, channel %d\n",
+                    WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
+      break;
+    default:
+      break;
+  }
+}
+
 static void startWifiConfig() {
   showPixelColor(0xFF0000);  // Red: entering Wi-Fi provisioning mode
+  logSavedNetworkSignal();
+  WiFi.onEvent(onWifiEvent);
   wm.setConfigPortalTimeout(180);  // Portal timeout: 180 seconds
   wm.setConfigPortalTimeoutCallback([]() { ESP.restart(); });  // Reboot on timeout
   auto res = wm.autoConnect("ESP32-CAM");  // Try the saved network first; custom AP name
   if (!res) {
     ESP.restart();  // Reboot if the connection failed
   }
+  // No modem power saving: it delays/drops packets and makes streaming unstable
+  // (Espressif's CameraWebServer example does the same)
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   showPixelColor(0x00FF00);  // Green: Wi-Fi connected
   Serial.println(WiFi.localIP().toString().c_str());  // Print the IP address
 }
@@ -152,7 +205,31 @@ void setup() {
 /**
  * @brief Arduino loop (main loop)
  *
- * Does nothing; the HTTP servers handle everything.
- * The delay keeps the watchdog happy.
+ * The HTTP servers do the real work. The loop watches the Wi-Fi link:
+ * - LED amber while disconnected, green again once reconnected
+ * - Signal strength logged once a minute, to spot a weak link
+ * - Reboot after 10 minutes offline (auto-reconnect normally recovers sooner)
  */
-void loop() { delay(10000); }
+void loop() {
+  static uint32_t lastRssiLog = 0;
+  static uint32_t offlineSince = 0;
+  static bool wasConnected = true;
+  const uint32_t now = millis();
+  const bool connected = WiFi.status() == WL_CONNECTED;
+
+  if (connected != wasConnected) {
+    showPixelColor(connected ? 0x00FF00 : 0xFF8000);  // Green: online, amber: offline
+    offlineSince = connected ? 0 : now;
+    wasConnected = connected;
+  }
+  if (connected && now - lastRssiLog >= 60000) {
+    Serial.printf("Wi-Fi RSSI %d dBm\n", WiFi.RSSI());
+    lastRssiLog = now;
+  }
+  if (!connected && offlineSince && now - offlineSince >= 10UL * 60 * 1000) {
+    Serial.println("Wi-Fi offline for 10 minutes, rebooting");
+    delay(100);
+    ESP.restart();
+  }
+  delay(1000);
+}

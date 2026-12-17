@@ -71,6 +71,7 @@ extern ra_filter_t ra_filter;  // Global frame-rate filter
 
 ra_filter_t *ra_filter_init(ra_filter_t *filter, size_t sample_size);  // Initialize the filter
 int ra_filter_run(ra_filter_t *filter, int value);                     // Run the filter
+void ra_filter_reset(ra_filter_t *filter);                             // Clear the samples
 esp_err_t parse_get(httpd_req_t *req, char **obuf);                    // Parse a GET query
 int parse_get_var(char *buf, const char *key, int def);                // Read a GET parameter value
 size_t jpg_encode_stream(void *arg, size_t index, const void *data, size_t len);  // JPEG encode callback
@@ -94,6 +95,7 @@ esp_err_t bmp_handler(httpd_req_t *req);     // BMP capture
 
 // MJPEG streaming (httpd_stream.cpp)
 esp_err_t stream_handler(httpd_req_t *req);  // MJPEG video stream
+esp_err_t fps_handler(httpd_req_t *req);     // Live stream frame rate (port 80)
 
 // Camera control (httpd_control.cpp)
 esp_err_t cmd_handler(httpd_req_t *req);     // Set a camera parameter

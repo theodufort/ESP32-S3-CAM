@@ -22,6 +22,13 @@
 
 static const char *TAG = "httpd_stream";
 
+// ── Live stream statistics (read by fps_handler) ─────────────────────────────
+// Browsers fire <img> load only for the first MJPEG frame, so the page can't
+// count frames itself; it polls /fps on port 80 instead.
+static volatile int64_t s_last_frame_us = 0;    // When the last frame was sent (0 = no stream)
+static volatile int s_avg_frame_ms = 0;         // Running-average frame interval (ms)
+static volatile uint32_t s_last_frame_bytes = 0;  // Size of the last JPEG frame
+
 // ── MJPEG stream handler ─────────────────────────────────────────────────────
 
 /**
@@ -44,6 +51,7 @@ esp_err_t stream_handler(httpd_req_t *req)
 
     // Per-connection frame time (a shared static variable broke FPS with several clients)
     int64_t last_frame = esp_timer_get_time();
+    ra_filter_reset(&ra_filter);  // Don't average in frame times from an earlier stream
 
     // Response type: MJPEG stream
     res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
@@ -54,10 +62,15 @@ esp_err_t stream_handler(httpd_req_t *req)
 
     // Main loop: grab and send frames
     while (true) {
-        // Camera is being re-initialized: pause frame grabbing
+        // Camera is being re-initialized: end this stream.
+        // reinit_camera() calls httpd_stop() on this server, which waits for this
+        // task to exit. Waiting here for the flag to clear instead deadlocked both
+        // servers (the control UI hung until reboot). The page restarts the stream
+        // once the change is acknowledged.
         if (camera_reinit_active) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
+            ESP_LOGI(TAG, "Camera re-initializing, ending stream");
+            res = ESP_FAIL;
+            break;
         }
 
         // Get a camera frame buffer
@@ -124,6 +137,9 @@ esp_err_t stream_handler(httpd_req_t *req)
         int frame_time = (int)((fr_end - last_frame) / 1000);  // This frame's interval (ms)
         int avg_frame_time = ra_filter_run(&ra_filter, frame_time);  // Average interval
         last_frame = fr_end;
+        s_avg_frame_ms = avg_frame_time;
+        s_last_frame_bytes = (uint32_t)jpg_buf_len;
+        s_last_frame_us = fr_end;
 
         // Frame-rate log at DEBUG level so per-frame output doesn't hurt performance
         float fps = (frame_time > 0) ? (1000.0f / frame_time) : 0.0f;
@@ -134,5 +150,33 @@ esp_err_t stream_handler(httpd_req_t *req)
                  (uint32_t)avg_frame_time, avg_fps);
     }
 
+    s_last_frame_us = 0;  // Stream ended
     return res;
+}
+
+// ── Stream FPS endpoint (port 80) ────────────────────────────────────────────
+
+/**
+ * @brief Report the live stream frame rate
+ *
+ * Returns {"fps":21.7,"frame_bytes":10110,"streaming":true}. fps is 0 when no
+ * frame went out in the last 2 seconds (stream stopped or stalled).
+ *
+ * @param req HTTP request handle
+ * @return ESP_OK on success
+ */
+esp_err_t fps_handler(httpd_req_t *req)
+{
+    const int64_t last = s_last_frame_us;
+    const int avg_ms = s_avg_frame_ms;
+    const bool live = last != 0 && (esp_timer_get_time() - last) < 2000000;
+    const float fps = (live && avg_ms > 0) ? 1000.0f / avg_ms : 0.0f;
+
+    char json[96];
+    int len = snprintf(json, sizeof(json), "{\"fps\":%.1f,\"frame_bytes\":%u,\"streaming\":%s}",
+                       fps, live ? (unsigned)s_last_frame_bytes : 0u, live ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, json, len);
 }

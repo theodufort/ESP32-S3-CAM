@@ -110,6 +110,7 @@ static esp_err_t wifi_handler(httpd_req_t *req)
  * - /resolution : window configuration
  * - /restart : reboot
  * - /wifi : Wi-Fi info
+ * - /fps : live stream frame rate
  * - /ws : WebSocket
  * - /stream : MJPEG stream (port 81)
  */
@@ -140,6 +141,7 @@ void startCameraServer() {
         { .uri = "/resolution",.method = HTTP_GET, .handler = win_handler,     .user_ctx = NULL },
         { .uri = "/restart",   .method = HTTP_GET, .handler = restart_handler, .user_ctx = NULL },
         { .uri = "/wifi",      .method = HTTP_GET, .handler = wifi_handler,    .user_ctx = NULL },
+        { .uri = "/fps",       .method = HTTP_GET, .handler = fps_handler,     .user_ctx = NULL },
     };
 
     // WebSocket endpoint
