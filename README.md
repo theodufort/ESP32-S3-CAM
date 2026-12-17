@@ -6,7 +6,7 @@ Ported from [zhuhai-esp/ESP32-S3-Goouuu-Cam / Goouuu-CAM-WebServer](https://gith
 
 ## Features
 
-- **MJPEG live stream** in the browser, with FPS readout
+- **MJPEG live stream** in the browser, with the frame rate and frame size measured on the board
 - **Web control panel** (Tailwind CSS via CDN, responsive for phone/desktop)
 - **Snapshot** as JPEG from the panel, or as BMP from `/bmp` on port 81
 - **Camera tuning**: resolution, quality, brightness, contrast, saturation, white balance, special effects
@@ -16,6 +16,7 @@ Ported from [zhuhai-esp/ESP32-S3-Goouuu-Cam / Goouuu-CAM-WebServer](https://gith
 - **Register-level debug**: XCLK, PLL, window crop, register read/write
 - **WebSocket** channel for live settings and status push (every 10 s, up to 4 clients)
 - **mDNS**: reachable at `http://esp32cam.local`
+- **Wi-Fi diagnostics** on the serial log: signal strength, disconnect reasons, auto-reboot after 10 minutes offline
 
 ## Hardware
 
@@ -51,12 +52,28 @@ pio run --target upload     # flash
 pio device monitor          # serial log, 115200 baud
 ```
 
+The board has two USB-C ports. Use **TTL** (the CH340C USB-serial chip) for flashing and the serial log: it resets the board into download mode automatically. **OTG** is the ESP32-S3's native USB; uploads there only work after you hold BOOT, tap RST and release BOOT, and the firmware's serial log is not printed on it.
+
 ## First use
 
 1. On boot the LED turns **red** and the board opens a Wi-Fi setup AP named `ESP32-CAM` (WiFiManager, 180 s timeout, then reboot).
 2. Join it and pick your home network.
 3. LED turns **green** once connected; the IP is printed on serial.
 4. Open `http://<device-ip>/` or `http://esp32cam.local/`.
+
+Wi-Fi credentials are kept in flash, so later boots connect directly. Reserving the board's IP in your router keeps the address stable, which helps if `esp32cam.local` does not resolve on your computer.
+
+### Status LED
+
+The large square WS2812 LED shows the firmware's state (the small red LED is just power):
+
+| Color | Meaning |
+|-------|---------|
+| Red | Wi-Fi setup portal open (`ESP32-CAM` network), or camera init failed |
+| Green | Connected to Wi-Fi |
+| Amber | Wi-Fi link lost; reconnecting automatically, reboots after 10 minutes offline |
+
+The WS2812 keeps its last color while the chip is in download mode or held in reset, so a color seen right after flashing may be stale.
 
 ### Panel controls
 
@@ -78,6 +95,7 @@ pio device monitor          # serial log, 115200 baud
 | `/` | Control panel HTML |
 | `/status` | Camera status JSON |
 | `/wifi` | Wi-Fi info JSON |
+| `/fps` | Live stream rate: `{"fps":17.9,"frame_bytes":10280,"streaming":true}`; `fps` is 0 when no frame went out in the last 2 s |
 | `/control?var=<name>&val=<n>` | Set a camera parameter |
 | `/restart` | Reboot |
 | `/xclk?xclk=14` | Set XCLK (MHz) |
@@ -95,7 +113,9 @@ pio device monitor          # serial log, 115200 baud
 | `/capture` | Single JPEG |
 | `/bmp` | Single BMP |
 
-Streaming runs on its own server so a long-lived stream never blocks the control panel.
+Streaming runs on its own server so a long-lived stream never blocks the control panel. The port-81 server handles one request at a time, so `/capture` and `/bmp` wait while a stream is open.
+
+Changing `framesize` or `pixformat` re-initializes the camera: any open `/stream` connection is closed, and the client should reconnect (the panel does this automatically). `/fps` lives on port 80 because browsers fire the `<img>` load event only for the first MJPEG frame, so a page cannot count frames itself.
 
 ### WebSocket messages
 
@@ -116,18 +136,32 @@ Server → client:
 {"type":"restarting"}
 ```
 
+## Serial log
+
+At 115200 baud on the TTL port, besides the boot and WiFiManager messages:
+
+```
+Wi-Fi scan: 'mynet' at -52 dBm on channel 6 (7 networks visible)
+Wi-Fi connected: IP 10.0.0.20, RSSI -52 dBm, channel 6
+Camera ready! Open 'http://10.0.0.20' or 'http://esp32cam.local' to connect
+Wi-Fi RSSI -53 dBm                                    (once a minute)
+Wi-Fi disconnected: reason 200 (BEACON_TIMEOUT), last RSSI -88 dBm
+```
+
+Useful disconnect reasons: `NO_AP_FOUND` (out of range or router off), `BEACON_TIMEOUT` (signal lost), `AUTH_FAIL` / `4WAY_HANDSHAKE_TIMEOUT` (wrong password or a marginal link). A very strong signal (around -20 dBm, board right next to the router) can also cause failed handshakes; moving the board a meter or two away helps.
+
 ## Layout
 
 ```
 platformio.ini        PlatformIO config (embeds src/index.html into the firmware)
-src/main.cpp          Entry point: LED, camera init, WiFiManager, server start
+src/main.cpp          Entry point: LED, camera init, WiFiManager, Wi-Fi logging and watchdog
 src/camera_setup.cpp  Camera config: OV3660 JPEG first, GC2145 RGB565 fallback
 src/camera_httpd.h    Shared declarations
 src/camera_pins.h     Camera pin map
 src/httpd_common.cpp  FPS filter, query parsing, JPEG chunk callback, port-81 server
 src/httpd_server.cpp  Port-80 server, routes, /restart, /wifi, mDNS
 src/httpd_capture.cpp JPEG and BMP capture
-src/httpd_stream.cpp  MJPEG streaming
+src/httpd_stream.cpp  MJPEG streaming, /fps stats
 src/httpd_control.cpp Table-driven parameter setters, status JSON, GC2145 register patches
 src/httpd_debug.cpp   Register / XCLK / PLL / window endpoints
 src/httpd_ws.cpp      WebSocket handler, status push, NVS settings
@@ -140,6 +174,10 @@ docs/                 Schematic and pinouts
 
 - The GC2145 has no hardware JPEG; frames are captured as RGB565 and encoded in software (`frame2jpg`), so expect modest frame rates at higher resolutions. The OV3660 streams JPEG straight from the sensor.
 - The stock esp32-camera GC2145 driver stubs most image controls; `httpd_control.cpp` implements brightness, contrast, saturation, effects, AWB/AEC/AGC directly via SCCB registers.
+
+## RTSP firmware
+
+[rtsp/](rtsp/) is a separate firmware for the same board that streams over RTSP (`rtsp://<device-ip>:554/`) for VLC, ffmpeg or an NVR, without the web panel. Build and flash it from that folder with `pio run -t upload`; see [rtsp/README.md](rtsp/README.md).
 
 ## License
 
