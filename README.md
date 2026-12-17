@@ -179,6 +179,8 @@ docs/                 Schematic and pinouts
 
 [rtsp/](rtsp/) is a separate firmware for the same board that streams over RTSP (`rtsp://<device-ip>:554/`) for VLC, ffmpeg or an NVR, without the web panel. Build and flash it from that folder with `pio run -t upload`; see [rtsp/README.md](rtsp/README.md).
 
+The RTSP firmware is inspired by and ported from [zhuhai-esp/ESP32-S3-Goouuu-Cam / Goouuu-CAM-RTSP](https://github.com/zhuhai-esp/ESP32-S3-Goouuu-Cam/tree/main/Goouuu-CAM-RTSP) (MIT License).
+
 ## License
 
-MIT, as the upstream project.
+MIT, as the upstream projects.
