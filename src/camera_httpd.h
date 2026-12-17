@@ -15,6 +15,8 @@
 
 #include "esp_http_server.h"
 #include "esp_camera.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -30,6 +32,9 @@ extern volatile bool camera_reinit_active;
 // ── Camera setup (camera_setup.cpp) ──────────────────────────────────────────
 // Active camera configuration, reused when the camera is re-initialized
 extern camera_config_t cam_cfg;
+// Held while the camera is torn down and rebuilt; take it before touching the
+// sensor from a task other than the port-80 server (e.g. the status push timer)
+extern SemaphoreHandle_t camera_lock;
 // Init the camera: hardware JPEG first (OV3660), RGB565 fallback (GC2145)
 esp_err_t camera_setup();
 

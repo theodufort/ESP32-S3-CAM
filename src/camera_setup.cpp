@@ -20,6 +20,7 @@
 static const char *TAG = "camera_setup";
 
 camera_config_t cam_cfg;
+SemaphoreHandle_t camera_lock = NULL;
 
 static void set_common_config(camera_config_t *c)
 {
@@ -46,6 +47,8 @@ static void set_common_config(camera_config_t *c)
 
 esp_err_t camera_setup()
 {
+    if (!camera_lock) camera_lock = xSemaphoreCreateMutex();  // Once; reused by reinit_camera()
+
     // 1. Hardware JPEG (OV3660 and other JPEG-capable sensors): 20 MHz, VGA
     set_common_config(&cam_cfg);
     cam_cfg.xclk_freq_hz = 20000000;

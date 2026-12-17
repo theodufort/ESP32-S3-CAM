@@ -203,6 +203,11 @@ volatile bool camera_reinit_active = false;
  */
 static int reinit_camera(int new_fs, int new_pf)
 {
+    // Hold the camera lock for the whole teardown/rebuild so other tasks (the
+    // WebSocket status push runs on the esp_timer task) never read a sensor
+    // that is being deinitialized.
+    xSemaphoreTake(camera_lock, portMAX_DELAY);
+
     // Remember the working format, for recovery if the new one fails
     const framesize_t prev_fs = cam_cfg.frame_size;
     const pixformat_t prev_pf = cam_cfg.pixel_format;
@@ -237,8 +242,8 @@ static int reinit_camera(int new_fs, int new_pf)
     // 1. Set the flag first to block new frame requests
     camera_reinit_active = true;
     ESP_LOGI(TAG, "Stopping the streaming server...");
-    
-    // 2. Stop the streaming server (closing the sockets makes running handlers exit their loops)
+
+    // 2. Stop the streaming server (any open stream ends its loop when it sees the flag)
     if (stream_httpd) {
         httpd_stop(stream_httpd);
         stream_httpd = NULL;
@@ -249,19 +254,29 @@ static int reinit_camera(int new_fs, int new_pf)
 
     // 4. Re-initialize the camera
     ESP_LOGI(TAG, "Re-initializing camera (fs=%d, pf=%d)...", cam_cfg.frame_size, cam_cfg.pixel_format);
+    int result = 0;
     esp_camera_deinit();
     esp_err_t err = esp_camera_init(&cam_cfg);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Camera re-init failed: 0x%x, trying to recover", err);
-        // Retry with the previous config
-        // (old_s is freed by esp_camera_deinit(), so use the values saved above)
+        // Usually the frame buffers don't fit in PSRAM (e.g. RGB565 at high resolution)
+        ESP_LOGE(TAG, "Camera re-init failed: 0x%x, rolling back", err);
+        result = -1;  // The requested change did not apply: report failure (and don't save it)
         cam_cfg.frame_size   = prev_fs;
         cam_cfg.pixel_format = prev_pf;
+        esp_camera_deinit();
         err = esp_camera_init(&cam_cfg);
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Recovery also failed: 0x%x", err);
-            camera_reinit_active = false;
-            return -1;
+            // Last resort: full detection with the boot defaults (camera_setup())
+            ESP_LOGE(TAG, "Rollback failed: 0x%x, re-running camera detection", err);
+            esp_camera_deinit();
+            err = camera_setup();
+            if (err != ESP_OK) {
+                // No camera at all: reboot rather than leave the UI with nothing to serve
+                ESP_LOGE(TAG, "Camera unrecoverable: 0x%x, rebooting", err);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                esp_restart();
+            }
+            old_s = NULL;  // Different mode: keep the boot defaults rather than restoring
         }
     }
 
@@ -276,13 +291,15 @@ static int reinit_camera(int new_fs, int new_pf)
         }
     }
 
-    // 7. Restart the streaming server (port 81, serves stream/capture)
+    // 7. Restart the streaming server (port 81, serves stream/capture), whatever happened above
     camera_reinit_active = false;
     ESP_LOGI(TAG, "Restarting the streaming server...");
     start_stream_server();
 
-    ESP_LOGI(TAG, "Camera re-initialized (fs=%d, pf=%d)", cam_cfg.frame_size, cam_cfg.pixel_format);
-    return 0;
+    xSemaphoreGive(camera_lock);
+    ESP_LOGI(TAG, "Camera %s (fs=%d, pf=%d)", result == 0 ? "re-initialized" : "rolled back",
+             cam_cfg.frame_size, cam_cfg.pixel_format);
+    return result;
 }
 
 // ── Command lookup table ────────────────────────────────────────────────────
@@ -498,7 +515,7 @@ static int append_reg(char *p, size_t remaining, sensor_t *s, uint16_t reg, uint
  * @param max_len Maximum buffer length
  * @return JSON string length, 0 on failure
  */
-int build_status_json(char *buf, size_t max_len)
+static int build_status_json_locked(char *buf, size_t max_len)
 {
     sensor_t *s = esp_camera_sensor_get();
     if (!s) { buf[0] = '\0'; return 0; }
@@ -574,6 +591,24 @@ int build_status_json(char *buf, size_t max_len)
     *p++ = '}';
     *p = '\0';
     return (int)(p - buf);
+}
+
+/**
+ * @brief Build the status JSON while holding the camera lock
+ *
+ * The WebSocket status push calls this from the esp_timer task. If the camera
+ * is being re-initialized, skip (return 0) instead of reading a sensor that is
+ * being torn down; the next push picks up the new state.
+ */
+int build_status_json(char *buf, size_t max_len)
+{
+    if (!camera_lock || xSemaphoreTake(camera_lock, pdMS_TO_TICKS(50)) != pdTRUE) {
+        buf[0] = '\0';
+        return 0;
+    }
+    int len = build_status_json_locked(buf, max_len);
+    xSemaphoreGive(camera_lock);
+    return len;
 }
 
 // ── HTTP status handler ─────────────────────────────────────────────────────
